@@ -34,7 +34,7 @@ jobs:
           mkdir -p $A/assets $A/java/pk/sadayeawam $A/res/drawable
           if ls *.zip >/dev/null 2>&1; then unzip -o "$(ls *.zip | head -1)" -d $A/assets
           else cp -r index.html sounds icon-512.png $A/assets/; fi
-          cp $A/assets/icon-512.png $A/res/drawable/icon.png
+          if [ -s icon.png ]; then cp icon.png $A/res/drawable/icon.png; else cp $A/assets/icon-512.png $A/res/drawable/icon.png; fi
 
           cat > android/settings.gradle <<'X'
           pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
