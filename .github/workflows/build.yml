@@ -1,12 +1,29 @@
 name: Build APK
 on:
   push:
+    branches: [main]
+    paths-ignore: ['version.txt', 'README.md']
   workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: release
 jobs:
   apk:
     runs-on: ubuntu-latest
+    env:
+      KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
+      - name: Version and signing key
+        env:
+          KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KS_B64" ] || [ -z "$KS_PASS" ]; then echo "::error::KEYSTORE_BASE64 / KEYSTORE_PASSWORD secret missing"; exit 1; fi
+          echo "$KS_B64" | base64 -d > $RUNNER_TEMP/key.p12
+          echo "KS_FILE=$RUNNER_TEMP/key.p12" >> $GITHUB_ENV
+          echo "VCODE=$((GITHUB_RUN_NUMBER+100))" >> $GITHUB_ENV
+          echo "VNAME=1.0.$GITHUB_RUN_NUMBER" >> $GITHUB_ENV
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: '17' }
       - uses: gradle/actions/setup-gradle@v4
@@ -30,7 +47,10 @@ jobs:
           android {
             namespace 'pk.sadayeawam'
             compileSdk 34
-            defaultConfig { applicationId 'pk.sadayeawam'; minSdk 29; targetSdk 34; versionCode 1; versionName '1.0' }
+            defaultConfig { applicationId 'pk.sadayeawam'; minSdk 29; targetSdk 34; versionCode System.getenv('VCODE').toInteger(); versionName System.getenv('VNAME') }
+            signingConfigs { release { storeFile file(System.getenv('KS_FILE')); storeType 'pkcs12'; storePassword System.getenv('KS_PASS'); keyAlias 'sadaye'; keyPassword System.getenv('KS_PASS') } }
+            buildTypes { release { signingConfig signingConfigs.release } }
+            lint { checkReleaseBuilds false }
           }
           dependencies { implementation 'androidx.webkit:webkit:1.11.0' }
           X
@@ -92,6 +112,48 @@ jobs:
               web.loadUrl("https://appassets.androidplatform.net/assets/index.html");
             }
 
+            private static final String CONTROL = "https://raw.githubusercontent.com/__REPO__/main/version.txt";
+            private static final String SITE = "https://shehzadeditpics.github.io/software.html?os=android";
+            private android.app.AlertDialog updateBox;
+
+            @Override protected void onResume() {
+              super.onResume();
+              enforce();
+              new Thread(() -> {
+                try {
+                  java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(CONTROL + "?t=" + System.currentTimeMillis()).openConnection();
+                  c.setConnectTimeout(8000); c.setReadTimeout(8000); c.setUseCaches(false);
+                  if (c.getResponseCode() != 200) return;
+                  java.util.Properties p = new java.util.Properties();
+                  p.load(c.getInputStream());
+                  getSharedPreferences("update", 0).edit()
+                    .putInt("code", Integer.parseInt(p.getProperty("version_code").trim()))
+                    .putString("name", p.getProperty("version_name", "")).apply();
+                  runOnUiThread(this::enforce);
+                } catch (Exception ignored) {}
+              }).start();
+            }
+
+            private void enforce() {
+              if (isFinishing() || (updateBox != null && updateBox.isShowing())) return;
+              SharedPreferences sp = getSharedPreferences("update", 0);
+              long mine;
+              try { mine = getPackageManager().getPackageInfo(getPackageName(), 0).getLongVersionCode(); }
+              catch (Exception e) { return; }
+              if (sp.getInt("code", 0) <= mine) return;
+              updateBox = new android.app.AlertDialog.Builder(this, android.R.style.Theme_Material_Light_Dialog_Alert)
+                .setIcon(R.drawable.icon)
+                .setTitle("Update Required")
+                .setMessage("نیا ورژن " + sp.getString("name", "") + " دستیاب ہے۔\nایپ استعمال کرنے کے لیے اپڈیٹ لازمی ہے۔")
+                .setCancelable(false)
+                .setPositiveButton("Update Now", null)
+                .create();
+              updateBox.show();
+              updateBox.getButton(-1).setOnClickListener(v -> {
+                try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(SITE))); } catch (Exception ignored) {}
+              });
+            }
+
             @Override protected void onActivityResult(int req, int res, Intent data) {
               if (req != 1 || picker == null) return;
               Uri[] result = WebChromeClient.FileChooserParams.parseResult(res, data);
@@ -123,6 +185,8 @@ jobs:
           }
           X
 
+          sed -i "s#__REPO__#$GITHUB_REPOSITORY#" $A/java/pk/sadayeawam/MainActivity.java
+
           cat > bridge.py <<'X'
           p='android/app/src/main/assets/index.html'
           s=open(p,encoding='utf-8').read()
@@ -135,8 +199,19 @@ jobs:
           X
           python3 bridge.py
       - name: Build
-        run: gradle -p android assembleDebug
-      - uses: actions/upload-artifact@v4
-        with:
-          name: SadayeAwam-APK
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+        run: gradle -p android assembleRelease
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp android/app/build/outputs/apk/release/app-release.apk SadayeAwam.apk
+          gh release create "v$VNAME" SadayeAwam.apk --title "Sadaye Awam News $VNAME" --notes "Version $VNAME" --latest
+      - name: Update control file
+        run: |
+          git pull --rebase origin main
+          printf 'version_code=%s\nversion_name=%s\n' "$VCODE" "$VNAME" > version.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add version.txt
+          git commit -m "Version $VNAME"
+          git push origin HEAD:main
