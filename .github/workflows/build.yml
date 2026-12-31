@@ -2,7 +2,7 @@ name: Build APK
 on:
   push:
     branches: [main]
-    paths-ignore: ['version.txt', 'README.md']
+    paths-ignore: ['version.txt', 'maintenance.txt', 'README.md']
   workflow_dispatch:
 permissions:
   contents: write
@@ -79,13 +79,26 @@ jobs:
 
           public class MainActivity extends Activity {
             private ValueCallback<Uri[]> picker;
+            private WebView web;
+            private boolean blocked;
+            private static final String HOME = "https://appassets.androidplatform.net/assets/index.html";
+            private final Handler timer = new Handler(Looper.getMainLooper());
+            private final Runnable tick = new Runnable() {
+              @Override public void run() { check(); timer.postDelayed(this, 5 * 60 * 1000); }
+            };
+
+            private void block(boolean on) {
+              if (on == blocked) return;
+              blocked = on;
+              web.loadUrl(on ? "about:blank" : HOME);
+            }
             private OutputStream out;
             private Uri saving;
 
             @Override protected void onCreate(Bundle state) {
               super.onCreate(state);
               getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-              WebView web = new WebView(this);
+              web = new WebView(this);
               setContentView(web);
               WebSettings s = web.getSettings();
               s.setJavaScriptEnabled(true);
@@ -109,29 +122,68 @@ jobs:
                 }
               });
               web.addJavascriptInterface(this, "AndroidSave");
-              web.loadUrl("https://appassets.androidplatform.net/assets/index.html");
+              web.loadUrl(HOME);
             }
 
             private static final String CONTROL = "https://raw.githubusercontent.com/__REPO__/main/version.txt";
             private static final String SITE = "https://shehzadeditpics.github.io/software.html?os=android";
-            private android.app.AlertDialog updateBox;
+            private android.app.AlertDialog updateBox, mtBox;
+            private static final String MT = "https://raw.githubusercontent.com/__REPO__/main/maintenance.txt";
+
+            private java.util.Properties fetch(String url) {
+              try {
+                java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(url + "?t=" + System.currentTimeMillis()).openConnection();
+                c.setConnectTimeout(8000); c.setReadTimeout(8000); c.setUseCaches(false);
+                if (c.getResponseCode() != 200) return null;
+                java.util.Properties p = new java.util.Properties();
+                p.load(new java.io.InputStreamReader(c.getInputStream(), "UTF-8"));
+                return p;
+              } catch (Exception e) { return null; }
+            }
+
+            private void check() {
+              new Thread(() -> {
+                SharedPreferences.Editor e = getSharedPreferences("update", 0).edit();
+                java.util.Properties v = fetch(CONTROL), m = fetch(MT);
+                if (v != null) try {
+                  e.putInt("code", Integer.parseInt(v.getProperty("version_code").trim())).putString("name", v.getProperty("version_name", ""));
+                } catch (Exception ignored) {}
+                if (m != null) e.putBoolean("mt", m.getProperty("maintenance", "off").trim().equalsIgnoreCase("on"))
+                  .putString("msg", m.getProperty("message", ""));
+                e.apply();
+                runOnUiThread(this::enforce);
+              }).start();
+            }
+
+            private void maintenance(SharedPreferences sp) {
+              block(sp.getBoolean("mt", false));
+              if (!sp.getBoolean("mt", false)) {
+                if (mtBox != null) { mtBox.dismiss(); mtBox = null; }
+                return;
+              }
+              if (mtBox != null && mtBox.isShowing()) return;
+              String msg = sp.getString("msg", "");
+              mtBox = new android.app.AlertDialog.Builder(this, android.R.style.Theme_Material_Light_Dialog_Alert)
+                .setIcon(R.drawable.icon)
+                .setTitle("Maintenance")
+                .setMessage(msg.isEmpty() ? "ایپ پر کام جاری ہے۔ تھوڑی دیر بعد دوبارہ کوشش کریں۔" : msg)
+                .setCancelable(false)
+                .setPositiveButton("Retry", null)
+                .create();
+              mtBox.show();
+              mtBox.getButton(-1).setOnClickListener(x -> check());
+            }
 
             @Override protected void onResume() {
               super.onResume();
               enforce();
-              new Thread(() -> {
-                try {
-                  java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(CONTROL + "?t=" + System.currentTimeMillis()).openConnection();
-                  c.setConnectTimeout(8000); c.setReadTimeout(8000); c.setUseCaches(false);
-                  if (c.getResponseCode() != 200) return;
-                  java.util.Properties p = new java.util.Properties();
-                  p.load(c.getInputStream());
-                  getSharedPreferences("update", 0).edit()
-                    .putInt("code", Integer.parseInt(p.getProperty("version_code").trim()))
-                    .putString("name", p.getProperty("version_name", "")).apply();
-                  runOnUiThread(this::enforce);
-                } catch (Exception ignored) {}
-              }).start();
+              timer.removeCallbacks(tick);
+              tick.run();
+            }
+
+            @Override protected void onPause() {
+              timer.removeCallbacks(tick);
+              super.onPause();
             }
 
             private void enforce() {
@@ -140,7 +192,9 @@ jobs:
               long mine;
               try { mine = getPackageManager().getPackageInfo(getPackageName(), 0).getLongVersionCode(); }
               catch (Exception e) { return; }
-              if (sp.getInt("code", 0) <= mine) return;
+              if (sp.getInt("code", 0) <= mine) { maintenance(sp); return; }
+              if (mtBox != null) { mtBox.dismiss(); mtBox = null; }
+              block(true);
               updateBox = new android.app.AlertDialog.Builder(this, android.R.style.Theme_Material_Light_Dialog_Alert)
                 .setIcon(R.drawable.icon)
                 .setTitle("Update Required")
@@ -185,7 +239,7 @@ jobs:
           }
           X
 
-          sed -i "s#__REPO__#$GITHUB_REPOSITORY#" $A/java/pk/sadayeawam/MainActivity.java
+          sed -i "s#__REPO__#$GITHUB_REPOSITORY#g" $A/java/pk/sadayeawam/MainActivity.java
 
           cat > bridge.py <<'X'
           p='android/app/src/main/assets/index.html'
