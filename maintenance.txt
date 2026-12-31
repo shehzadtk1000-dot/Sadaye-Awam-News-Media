@@ -1,2 +1,2 @@
 maintenance=off
-message=ایپ پر کام جاری ہے۔ تھوڑی دیر بعد دوبارہ کوشش کریں۔
+message= The app is currently under maintenance. Please try again after some time. Regards: Shehzad Hassan
