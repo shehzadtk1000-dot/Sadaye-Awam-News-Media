@@ -1,2 +1,2 @@
-maintenance=off
+maintenance=on
 message= The app is currently under maintenance. Please try again after some time. Regards: Shehzad Hassan
