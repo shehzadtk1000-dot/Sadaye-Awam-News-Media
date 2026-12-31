@@ -1,0 +1,142 @@
+name: Build APK
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.7' }
+      - name: Create Android project
+        run: |
+          A=android/app/src/main
+          mkdir -p $A/assets $A/java/pk/sadayeawam $A/res/drawable
+          if ls *.zip >/dev/null 2>&1; then unzip -o "$(ls *.zip | head -1)" -d $A/assets
+          else cp -r index.html sounds icon-512.png $A/assets/; fi
+          cp $A/assets/icon-512.png $A/res/drawable/icon.png
+
+          cat > android/settings.gradle <<'X'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          X
+          echo 'android.useAndroidX=true' > android/gradle.properties
+          cat > android/app/build.gradle <<'X'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+            namespace 'pk.sadayeawam'
+            compileSdk 34
+            defaultConfig { applicationId 'pk.sadayeawam'; minSdk 29; targetSdk 34; versionCode 1; versionName '1.0' }
+          }
+          dependencies { implementation 'androidx.webkit:webkit:1.11.0' }
+          X
+          cat > $A/AndroidManifest.xml <<'X'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <application android:label="Sadaye Awam News" android:icon="@drawable/icon" android:theme="@android:style/Theme.Material.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden">
+                <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          X
+          cat > $A/java/pk/sadayeawam/MainActivity.java <<'X'
+          package pk.sadayeawam;
+          import android.app.Activity;
+          import android.content.*;
+          import android.net.Uri;
+          import android.os.*;
+          import android.provider.MediaStore;
+          import android.util.Base64;
+          import android.view.WindowManager;
+          import android.webkit.*;
+          import androidx.webkit.WebViewAssetLoader;
+          import java.io.OutputStream;
+
+          public class MainActivity extends Activity {
+            private ValueCallback<Uri[]> picker;
+            private OutputStream out;
+            private Uri saving;
+
+            @Override protected void onCreate(Bundle state) {
+              super.onCreate(state);
+              getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+              WebView web = new WebView(this);
+              setContentView(web);
+              WebSettings s = web.getSettings();
+              s.setJavaScriptEnabled(true);
+              s.setDomStorageEnabled(true);
+              s.setMediaPlaybackRequiresUserGesture(false);
+              final WebViewAssetLoader loader = new WebViewAssetLoader.Builder()
+                  .addPathHandler("/assets/", new WebViewAssetLoader.AssetsPathHandler(this)).build();
+              web.setWebViewClient(new WebViewClient() {
+                @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
+                  return loader.shouldInterceptRequest(r.getUrl());
+                }
+              });
+              web.setWebChromeClient(new WebChromeClient() {
+                @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams p) {
+                  if (picker != null) picker.onReceiveValue(null);
+                  picker = cb;
+                  Intent i = p.createIntent();
+                  i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, p.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE);
+                  try { startActivityForResult(i, 1); } catch (Exception e) { picker = null; return false; }
+                  return true;
+                }
+              });
+              web.addJavascriptInterface(this, "AndroidSave");
+              web.loadUrl("https://appassets.androidplatform.net/assets/index.html");
+            }
+
+            @Override protected void onActivityResult(int req, int res, Intent data) {
+              if (req != 1 || picker == null) return;
+              Uri[] result = WebChromeClient.FileChooserParams.parseResult(res, data);
+              if (res == RESULT_OK && data != null && data.getClipData() != null) {
+                ClipData c = data.getClipData();
+                result = new Uri[c.getItemCount()];
+                for (int i = 0; i < result.length; i++) result[i] = c.getItemAt(i).getUri();
+              }
+              picker.onReceiveValue(result);
+              picker = null;
+            }
+
+            @JavascriptInterface public boolean begin(String name, String mime) {
+              try {
+                ContentValues v = new ContentValues();
+                v.put(MediaStore.Downloads.DISPLAY_NAME, name);
+                v.put(MediaStore.Downloads.MIME_TYPE, mime);
+                saving = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+                out = getContentResolver().openOutputStream(saving);
+                return true;
+              } catch (Exception e) { return false; }
+            }
+            @JavascriptInterface public boolean chunk(String b64) {
+              try { out.write(Base64.decode(b64, Base64.DEFAULT)); return true; } catch (Exception e) { return false; }
+            }
+            @JavascriptInterface public boolean end() {
+              try { out.close(); return true; } catch (Exception e) { return false; }
+            }
+          }
+          X
+
+          cat > bridge.py <<'X'
+          p='android/app/src/main/assets/index.html'
+          s=open(p,encoding='utf-8').read()
+          js="""<script>window.claude={use:async()=>({save:async({filename,data})=>{
+          const ok=v=>{if(!v)throw new Error('save failed')};ok(AndroidSave.begin(filename,data.type));
+          for(let i=0;i<data.size;i+=393216){const url=await new Promise(r=>{const f=new FileReader();f.onload=()=>r(f.result);f.readAsDataURL(data.slice(i,i+393216))});
+          ok(AndroidSave.chunk(url.slice(url.lastIndexOf(',')+1)))}ok(AndroidSave.end())}})};</script>"""
+          i=s.index('<script')
+          open(p,'w',encoding='utf-8').write(s[:i]+js+s[i:])
+          X
+          python3 bridge.py
+      - name: Build
+        run: gradle -p android assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SadayeAwam-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk
